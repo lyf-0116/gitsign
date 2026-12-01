@@ -297,3 +297,85 @@ func TestRekorVersionEnv(t *testing.T) {
 		}
 	})
 }
+
+func TestTrustedIdentities(t *testing.T) {
+	t.Cleanup(func() { execFn = realExec })
+
+	t.Run("parses comma-separated pairs from git config", func(t *testing.T) {
+		execFn = func() (io.Reader, error) {
+			return strings.NewReader(
+				"gitsign.trustedidentities alice@example.com https://oauth2.sigstore.dev/auth,uri:https://myorg/ci https://token.actions.githubusercontent.com\n"), nil
+		}
+		got, err := Get()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := []TrustedIdentity{
+			{Identity: "alice@example.com", Issuer: "https://oauth2.sigstore.dev/auth"},
+			{Identity: "uri:https://myorg/ci", Issuer: "https://token.actions.githubusercontent.com"},
+		}
+		if diff := cmp.Diff(want, got.TrustedIdentities); diff != "" {
+			t.Errorf("TrustedIdentities diff (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("multiple entries in one key", func(t *testing.T) {
+		execFn = func() (io.Reader, error) {
+			return strings.NewReader(
+				"gitsign.trustedidentities alice@example.com https://oauth2.sigstore.dev,bob@example.com https://oauth2.sigstore.dev\n"), nil
+		}
+		got, err := Get()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got.TrustedIdentities) != 2 {
+			t.Fatalf("got %d identities, want 2: %+v", len(got.TrustedIdentities), got.TrustedIdentities)
+		}
+	})
+
+	t.Run("malformed entries are dropped", func(t *testing.T) {
+		got := parseTrustedIdentities("alice@example.com,only-issuer nope extra, bob@example.com https://issuer")
+		want := []TrustedIdentity{{Identity: "bob@example.com", Issuer: "https://issuer"}}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("parseTrustedIdentities diff (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("env appends to git config", func(t *testing.T) {
+		execFn = func() (io.Reader, error) {
+			return strings.NewReader("gitsign.trustedidentities alice@example.com https://issuer1\n"), nil
+		}
+		t.Setenv("GITSIGN_TRUSTED_IDENTITIES", "bob@example.com https://issuer2")
+		got, err := Get()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got.TrustedIdentities) != 2 {
+			t.Fatalf("got %d identities, want 2: %+v", len(got.TrustedIdentities), got.TrustedIdentities)
+		}
+	})
+}
+
+func TestTrustedIdentitySANTyped(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		identity  string
+		wantType  string
+		wantValue string
+		wantOK    bool
+	}{
+		{name: "no prefix", identity: "alice@example.com", wantType: "", wantValue: "alice@example.com", wantOK: false},
+		{name: "email prefix", identity: "email:alice@example.com", wantType: "email", wantValue: "alice@example.com", wantOK: true},
+		{name: "uri prefix", identity: "uri:https://myorg/ci", wantType: "uri", wantValue: "https://myorg/ci", wantOK: true},
+		{name: "dns prefix", identity: "dns:example.com", wantType: "dns", wantValue: "example.com", wantOK: true},
+		{name: "ip prefix", identity: "ip:10.0.0.1", wantType: "ip", wantValue: "10.0.0.1", wantOK: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ti := TrustedIdentity{Identity: tc.identity, Issuer: "issuer"}
+			typ, value, ok := ti.SANTyped()
+			if typ != tc.wantType || value != tc.wantValue || ok != tc.wantOK {
+				t.Errorf("SANTyped() = (%q, %q, %t), want (%q, %q, %t)", typ, value, ok, tc.wantType, tc.wantValue, tc.wantOK)
+			}
+		})
+	}
+}

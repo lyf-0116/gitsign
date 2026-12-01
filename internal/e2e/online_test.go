@@ -50,6 +50,10 @@ func TestVerifyOnlineParity(t *testing.T) {
 	legacyCfg := &config.Config{
 		Fulcio: "https://fulcio.sigstore.dev",
 		Rekor:  "https://rekor.sigstore.dev",
+		TrustedIdentities: []config.TrustedIdentity{{
+			Identity: "billy@chainguard.dev",
+			Issuer:   "https://accounts.google.com",
+		}},
 	}
 	legacyVerifier, err := gitsign.NewVerifierWithCosignOpts(ctx, legacyCfg, nil)
 	if err != nil {
@@ -66,6 +70,10 @@ func TestVerifyOnlineParity(t *testing.T) {
 		Fulcio:           "https://fulcio.sigstore.dev",
 		Rekor:            "https://rekor.sigstore.dev",
 		EnableSigstoreGo: true,
+		TrustedIdentities: []config.TrustedIdentity{{
+			Identity: "billy@chainguard.dev",
+			Issuer:   "https://accounts.google.com",
+		}},
 	}
 	bundleVerifier, err := gitsign.NewVerifierWithCosignOpts(ctx, bundleCfg, nil)
 	if err != nil {

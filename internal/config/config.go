@@ -40,6 +40,47 @@ var (
 	execFn = realExec
 )
 
+// SAN type prefixes accepted in a TrustedIdentity.Identity. They let an
+// allowlist state which kind of certificate Subject Alternative Name must
+// match, mirroring the "email: ..." / "uri: ..." form reported when a
+// gitsign.matchCommitter check fails. An identity without a prefix matches any
+// SAN type by value.
+const (
+	sanPrefixEmail = "email:"
+	sanPrefixURI   = "uri:"
+	sanPrefixDNS   = "dns:"
+	sanPrefixIP    = "ip:"
+)
+
+// TrustedIdentity is one accepted signer identity used by `gitsign verify` /
+// `gitsign verify-tag` when the caller did not pass --certificate-identity /
+// --certificate-oidc-issuer explicitly.
+//
+// Identity matches a certificate Subject Alternative Name and Issuer matches
+// the Fulcio OIDC issuer extension; the two are always evaluated together,
+// because an identity without an issuer (or vice versa) cannot say who is
+// trusted. Identity may carry a SAN type prefix ("email:", "uri:", "dns:",
+// "ip:") to constrain which SAN kind is accepted, e.g.
+// "uri:https://myorg/workflow". A prefix-less value matches any SAN type by
+// exact value.
+type TrustedIdentity struct {
+	Identity string
+	Issuer   string
+}
+
+// SANTyped splits an allowlist identity into its SAN type prefix (without the
+// trailing colon) and the value matched against the certificate. ok is false
+// when no recognized prefix is present, in which case the SAN type is
+// unconstrained and the whole identity is the value.
+func (t TrustedIdentity) SANTyped() (typ, value string, ok bool) {
+	for _, p := range []string{sanPrefixEmail, sanPrefixURI, sanPrefixDNS, sanPrefixIP} {
+		if strings.HasPrefix(t.Identity, p) {
+			return strings.TrimSuffix(p, ":"), strings.TrimPrefix(t.Identity, p), true
+		}
+	}
+	return "", t.Identity, false
+}
+
 // Config represents configuration options for gitsign.
 type Config struct {
 	// Address of Fulcio server
@@ -120,6 +161,15 @@ type Config struct {
 	CommitterName  string
 	CommitterEmail string
 	MatchCommitter bool
+
+	// TrustedIdentities is the list of certificate identities (SAN + OIDC
+	// issuer pairs) that `gitsign verify` / `gitsign verify-tag` accept when
+	// the caller did not pass --certificate-identity /
+	// --certificate-oidc-issuer explicitly. The expected identity is never
+	// derived from the commit itself, whose committer field is
+	// attacker-controlled. Entries may be repeated or comma-separated in
+	// gitsign.trustedIdentities.
+	TrustedIdentities []TrustedIdentity
 
 	// Autoclose specifies whether to close window after successful authentication
 	Autoclose bool
@@ -217,6 +267,9 @@ func Get() (*Config, error) {
 	out.CredentialCache = envOrValue("GITSIGN_CREDENTIAL_CACHE", out.CredentialCache)
 	out.RekorMode = envOrValue("GITSIGN_REKOR_MODE", out.RekorMode)
 	out.URLOpener = envOrValue("GITSIGN_URL_OPENER", out.URLOpener)
+	if v, ok := os.LookupEnv("GITSIGN_TRUSTED_IDENTITIES"); ok {
+		out.TrustedIdentities = append(out.TrustedIdentities, parseTrustedIdentities(v)...)
+	}
 	out.EnableSigstoreGo = envOrValue("GITSIGN_ENABLE_SIGSTORE_GO", fmt.Sprintf("%t", out.EnableSigstoreGo)) == "true"
 	// RekorVersion honors both the SIGSTORE and GITSIGN prefixes; GITSIGN is
 	// checked last so it takes precedence, consistent with the other shared
@@ -346,6 +399,8 @@ func applyGitOptions(out *Config, cfg map[string]string) {
 			out.TimestampCert = v
 		case strings.EqualFold(k, "gitsign.matchCommitter"):
 			out.MatchCommitter = strings.EqualFold(v, "true")
+		case strings.EqualFold(k, "gitsign.trustedIdentities"):
+			out.TrustedIdentities = append(out.TrustedIdentities, parseTrustedIdentities(v)...)
 		case strings.EqualFold(k, "gitsign.autoclose"):
 			out.Autoclose = strings.EqualFold(v, "true")
 		case strings.EqualFold(k, "gitsign.autocloseTimeout"):
@@ -365,4 +420,22 @@ func envOrValue(env, value string) string {
 		return v
 	}
 	return value
+}
+
+// parseTrustedIdentities parses trusted-identity entries from configuration.
+// Multiple entries are comma-separated; each entry is an "<identity> <issuer>"
+// whitespace-separated pair. Entries missing either half are dropped (and
+// logged) so a typo can never silently widen the allowlist into an
+// identity-without-issuer (or issuer-without-identity) rule.
+func parseTrustedIdentities(raw string) []TrustedIdentity {
+	var out []TrustedIdentity
+	for _, entry := range strings.Split(raw, ",") {
+		fields := strings.Fields(entry)
+		if len(fields) != 2 {
+			log.Printf("invalid gitsign.trustedIdentities entry %q, want %q, ignoring", entry, "identity issuer")
+			continue
+		}
+		out = append(out, TrustedIdentity{Identity: fields[0], Issuer: fields[1]})
+	}
+	return out
 }

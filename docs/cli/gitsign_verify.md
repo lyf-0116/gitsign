@@ -10,6 +10,12 @@ verify verifies a commit against a set of certificate claims.
 This should generally be used over git verify-commit, since verify will
 check the identity included in the signature's certificate.
 
+The expected signer identity must come from a trusted source: pass
+--certificate-identity together with --certificate-oidc-issuer, or configure
+gitsign.trustedIdentities. The commit's committer email is never used as the
+expected identity, because it is attacker-controlled text inside the commit.
+Identity and OIDC issuer are always checked as a pair.
+
 If no revision is specified, HEAD is used.
 
 ```

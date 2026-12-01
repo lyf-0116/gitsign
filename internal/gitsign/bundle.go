@@ -63,8 +63,19 @@ func (v *Verifier) verifyBundle(ctx context.Context, data, sig []byte, detached 
 		return nil, errors.New("no signers found in signature")
 	}
 
+	// Detect a legacy "online" signature before requiring an identity policy.
+	// Every signer of such a signature lacks an embedded Rekor entry, so the
+	// caller falls back to the online path (which has the same identity
+	// requirements) instead of reporting a configuration error.
+	if !hasEmbeddedRekorEntry(ctx, sd, raw.SignerInfos) {
+		return nil, errNoEmbeddedRekorEntry
+	}
+
 	// Identity policy is the same for every signer; only the artifact differs.
-	policyOpts := v.identityPolicyOpts()
+	policyOpts, err := v.identityPolicyOpts()
+	if err != nil {
+		return nil, err
+	}
 
 	// A CMS signature may carry multiple signers. We require at least one to
 	// verify (matching "at least one valid signature"); a failing signer does not
@@ -100,7 +111,9 @@ func (v *Verifier) verifyBundle(ctx context.Context, data, sig []byte, detached 
 	claims := []git.Claim{
 		git.NewClaim(git.ClaimValidatedSignature, true),
 		git.NewClaim(git.ClaimValidatedRekorEntry, logEntry != nil),
-		git.NewClaim(git.ClaimValidatedCerificate, len(v.identities) > 0),
+		// Reaching here means the identity policy matched, since an empty
+		// identity set fails above rather than verifying without claims.
+		git.NewClaim(git.ClaimValidatedCerificate, true),
 	}
 
 	return &git.VerificationSummary{
@@ -114,18 +127,19 @@ func (v *Verifier) verifyBundle(ctx context.Context, data, sig []byte, detached 
 // identityPolicyOpts builds the sigstore-go verification policy options for the
 // configured certificate identities. The identity policy is independent of the
 // artifact, so it is shared by the embedded-entry (verifyBundle) and online
-// (verifyOnline) paths. With no identities configured it returns
-// WithoutIdentitiesUnsafe, matching the legacy path which only checks identities
-// when a cert.Verifier is configured.
-func (v *Verifier) identityPolicyOpts() []verify.PolicyOption {
+// (verifyOnline) paths. An empty identity set is a configuration error rather
+// than a reason to skip the check: WithoutIdentitiesUnsafe would accept a
+// Fulcio certificate for any OIDC principal, which is precisely the
+// fail-open behavior verification is meant to prevent.
+func (v *Verifier) identityPolicyOpts() ([]verify.PolicyOption, error) {
 	if len(v.identities) == 0 {
-		return []verify.PolicyOption{verify.WithoutIdentitiesUnsafe()}
+		return nil, errors.New("no certificate identity configured: pass --certificate-identity with --certificate-oidc-issuer, or configure gitsign.trustedIdentities")
 	}
 	opts := make([]verify.PolicyOption, 0, len(v.identities))
 	for _, id := range v.identities {
 		opts = append(opts, verify.WithCertificateIdentity(id))
 	}
-	return opts
+	return opts, nil
 }
 
 // verifyOnline verifies a legacy "online" gitsign signature - one that embeds no
@@ -157,7 +171,10 @@ func (v *Verifier) verifyOnline(ctx context.Context, data, sig []byte, detached 
 		return nil, fmt.Errorf("reconstructing commit hash: %w", err)
 	}
 
-	policyOpts := v.identityPolicyOpts()
+	policyOpts, err := v.identityPolicyOpts()
+	if err != nil {
+		return nil, err
+	}
 
 	var (
 		leafCert *x509.Certificate
@@ -181,7 +198,9 @@ func (v *Verifier) verifyOnline(ctx context.Context, data, sig []byte, detached 
 	claims := []git.Claim{
 		git.NewClaim(git.ClaimValidatedSignature, true),
 		git.NewClaim(git.ClaimValidatedRekorEntry, true),
-		git.NewClaim(git.ClaimValidatedCerificate, len(v.identities) > 0),
+		// Reaching here means the identity policy matched, since an empty
+		// identity set fails above rather than verifying without claims.
+		git.NewClaim(git.ClaimValidatedCerificate, true),
 	}
 
 	return &git.VerificationSummary{
@@ -268,6 +287,22 @@ func allNoEmbeddedRekorEntry(errs []error) bool {
 		}
 	}
 	return true
+}
+
+// hasEmbeddedRekorEntry reports whether at least one signer embeds a Rekor
+// transparency log entry. A signature where every signer lacks one is a legacy
+// "online" signature handled by verifyOnline rather than the bundle path.
+func hasEmbeddedRekorEntry(ctx context.Context, sd *cms.SignedData, signerInfos []protocol.SignerInfo) bool {
+	for _, si := range signerInfos {
+		sb, err := compat.SignerInfoToBundle(ctx, sd, si)
+		if err != nil {
+			continue
+		}
+		if len(sb.Bundle.GetVerificationMaterial().GetTlogEntries()) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // verifySigner verifies a single CMS signer against the trust material using the

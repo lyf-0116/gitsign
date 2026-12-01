@@ -62,6 +62,14 @@ type Writer interface {
 	WriteMessage(ctx context.Context, message, signature []byte, cert *x509.Certificate) (*models.LogEntryAnon, error)
 }
 
+// ErrNoEmbeddedRekorEntry indicates a signature carries no embedded Rekor
+// transparency log entry (the OID 1.3.6.1.4.1.57264.3.1 unsigned attribute is
+// absent), so it must be a legacy "online" signature whose entry lives in Rekor
+// keyed on the commit SHA. It is distinct from a present-but-invalid embedded
+// entry, which must fail verification instead of falling back to the online
+// search.
+var ErrNoEmbeddedRekorEntry = errors.New("signature has no embedded Rekor transparency log entry")
+
 // Client implements a basic rekor implementation for writing and verifying Rekor data.
 type Client struct {
 	*client.Rekor
@@ -334,6 +342,14 @@ func (c *Client) VerifyInclusion(ctx context.Context, sig []byte, cert *x509.Cer
 	message, err := si.SignedAttrs.MarshaledForVerification()
 	if err != nil {
 		return nil, err
+	}
+
+	// A signature without the embedded transparency log attribute is a legacy
+	// "online" signature (its entry is keyed on the commit SHA in Rekor).
+	// Surface the sentinel so callers fall back to the online lookup, rather
+	// than treating every parse/verify failure the same way.
+	if !si.UnsignedAttrs.HasAttribute(rekoroid.OIDRekorTransparencyLogEntry) {
+		return nil, ErrNoEmbeddedRekorEntry
 	}
 
 	// Reassemble the tlog entry from the signature pieces.

@@ -96,6 +96,17 @@ func (o *options) Run(_ io.Writer, args []string) error {
 		return fmt.Errorf("%w: %q", git.ErrUnsupportedSignatureType, p.Type)
 	}
 
+	// Resolve the trusted identity before verifying, using the same policy as
+	// `gitsign verify` (explicit flags or the configured trusted allowlist).
+	leaf, err := verify.LeafCertificate(sig)
+	if err != nil {
+		return fmt.Errorf("error reading signer certificate: %w", err)
+	}
+	source, err := verify.ResolveCertIdentity(o.Config, &o.CertVerifyOptions, leaf)
+	if err != nil {
+		return err
+	}
+
 	// Verify the signature
 	v, err := gitsign.NewVerifierWithCosignOpts(ctx, o.Config, &o.CertVerifyOptions)
 	if err != nil {
@@ -106,8 +117,7 @@ func (o *options) Run(_ io.Writer, args []string) error {
 		return err
 	}
 
-	// Import the internal package just for the PrintSummary function
-	verify.PrintSummary(os.Stdout, summary)
+	verify.PrintSummary(os.Stdout, summary, source)
 
 	return nil
 }
@@ -124,7 +134,13 @@ func New(cfg *config.Config) *cobra.Command {
 
 verify-tag verifies a tag against a set of certificate claims.
 This should generally be used over git verify-tag, since verify-tag will
-check the identity included in the signature's certificate.`,
+check the identity included in the signature's certificate.
+
+The expected signer identity must come from a trusted source: pass
+--certificate-identity together with --certificate-oidc-issuer, or configure
+gitsign.trustedIdentities. The tag's tagger field is never used as the
+expected identity, because it is attacker-controlled text inside the tag.
+Identity and OIDC issuer are always checked as a pair.`,
 		RunE: func(_ *cobra.Command, args []string) error {
 			// Simulate unknown flag errors.
 			if o.Cert != "" {

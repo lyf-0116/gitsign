@@ -42,6 +42,10 @@ func TestVerifyBundleParity(t *testing.T) {
 	cfg := &config.Config{
 		Fulcio: "https://fulcio.sigstore.dev",
 		Rekor:  "https://rekor.sigstore.dev",
+		TrustedIdentities: []config.TrustedIdentity{{
+			Identity: "billy@chainguard.dev",
+			Issuer:   "https://accounts.google.com",
+		}},
 	}
 
 	commit := gittest.ParseCommit(t, "testdata/offline.commit")
@@ -63,6 +67,10 @@ func TestVerifyBundleParity(t *testing.T) {
 		Fulcio:           "https://fulcio.sigstore.dev",
 		Rekor:            "https://rekor.sigstore.dev",
 		EnableSigstoreGo: true,
+		TrustedIdentities: []config.TrustedIdentity{{
+			Identity: "billy@chainguard.dev",
+			Issuer:   "https://accounts.google.com",
+		}},
 	}
 	bundleVerifier, err := gitsign.NewVerifierWithCosignOpts(ctx, bundleCfg, nil)
 	if err != nil {

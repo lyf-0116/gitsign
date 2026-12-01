@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	"github.com/sigstore/gitsign/internal/git/gittest"
+	"github.com/sigstore/sigstore-go/pkg/fulcio/certificate"
+	"github.com/sigstore/sigstore-go/pkg/verify"
 )
 
 // TestVerifyBundleNoEmbeddedRekorEntry covers a legacy "online" signature, which
@@ -44,4 +46,39 @@ func TestVerifyBundleNoEmbeddedRekorEntry(t *testing.T) {
 	if !errors.Is(err, errNoEmbeddedRekorEntry) {
 		t.Fatalf("verifyBundle error = %v, want errNoEmbeddedRekorEntry", err)
 	}
+}
+
+// TestIdentityPolicyOptsRequiresIdentity pins the fail-closed identity policy:
+// a Verifier with no configured identities must return an error instead of
+// verify.WithoutIdentitiesUnsafe, which would accept any OIDC principal.
+func TestIdentityPolicyOptsRequiresIdentity(t *testing.T) {
+	t.Run("no identities fails", func(t *testing.T) {
+		v := &Verifier{useBundle: true}
+		if _, err := v.identityPolicyOpts(); err == nil {
+			t.Fatal("identityPolicyOpts with no identities: want error, got nil")
+		}
+	})
+
+	t.Run("configured identities produce matching policies", func(t *testing.T) {
+		san, err := verify.NewSANMatcher("alice@example.com", "")
+		if err != nil {
+			t.Fatalf("NewSANMatcher: %v", err)
+		}
+		issuer, err := verify.NewIssuerMatcher("https://issuer.example", "")
+		if err != nil {
+			t.Fatalf("NewIssuerMatcher: %v", err)
+		}
+		ci, err := verify.NewCertificateIdentity(san, issuer, certificate.Extensions{})
+		if err != nil {
+			t.Fatalf("NewCertificateIdentity: %v", err)
+		}
+		v := &Verifier{useBundle: true, identities: []verify.CertificateIdentity{ci}}
+		opts, err := v.identityPolicyOpts()
+		if err != nil {
+			t.Fatalf("identityPolicyOpts: %v", err)
+		}
+		if len(opts) != 1 {
+			t.Fatalf("got %d policy options, want 1", len(opts))
+		}
+	})
 }

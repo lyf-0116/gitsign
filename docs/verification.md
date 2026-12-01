@@ -1,5 +1,87 @@
 # Verification
 
+## Trusted Identity Verification
+
+A valid Fulcio certificate only proves that *some* OIDC principal
+authenticated with an issuer; on its own it does not say whether that
+principal is someone this repository trusts. `gitsign verify` and
+`gitsign verify-tag` therefore require an explicit expected identity rather
+than deriving one from the signed object.
+
+### Why the committer / tagger field is not an identity source
+
+The `committer` line in a commit object and the tagger line in a tag object
+are unauthenticated text that anyone can set. An earlier behavior defaulted
+the expected `--certificate-identity` to the target commit's committer email
+when no identity flag was passed. That check only proves "the certificate
+subject equals the email the commit claims", so an attacker who obtains their
+own Fulcio certificate (or simply writes the victim's email into a commit
+they sign with their own identity) passes verification. The expected identity
+must instead come from outside the signed object.
+
+### Supplying a trusted identity
+
+Identity and OIDC issuer are always validated together as a pair; providing
+only one is an error.
+
+1. **Explicit flags**
+
+   ```sh
+   gitsign verify \
+     --certificate-identity=alice@example.com \
+     --certificate-oidc-issuer=https://oauth2.sigstore.dev/auth \
+     HEAD
+   ```
+
+   The `--certificate-identity-regexp` and
+   `--certificate-oidc-issuer-regexp` variants are accepted the same way.
+
+2. **Repository allowlist**
+
+   Configure comma-separated `identity issuer` pairs, either in git config or
+   the environment:
+
+   ```sh
+   git config gitsign.trustedIdentities \
+     "alice@example.com https://oauth2.sigstore.dev/auth,uri:https://myorg/ci https://token.actions.githubusercontent.com"
+
+   # Equivalent environment override:
+   export GITSIGN_TRUSTED_IDENTITIES="alice@example.com https://oauth2.sigstore.dev/auth"
+   ```
+
+   When the signer certificate's SAN and OIDC issuer match an entry, that
+   entry is pinned as the expected identity. Entries missing either half are
+   ignored so a typo can never widen the allowlist.
+
+### SAN type prefixes
+
+A Fulcio certificate can carry an email, URI, DNS, or IP Subject Alternative
+Name. An allowlist identity may constrain which SAN kind must match by
+prefixing it with the type:
+
+- `email:alice@example.com` matches only an email SAN.
+- `uri:https://myorg/workflow` matches only a URI SAN (typical for workload
+  identities such as GitHub Actions and SPIFFE).
+- `dns:example.com` matches only a DNS SAN.
+- `ip:10.0.0.1` matches only an IP SAN.
+
+Without a prefix the value matches any SAN type by exact value. The prefix is
+stripped before the value is handed to the certificate verifier.
+
+### Identity source in the output
+
+The success line states where the matched identity came from so a name read
+off the certificate is never mistaken for a trusted name:
+
+- `identity source: command-line/config flags` - explicit
+  `--certificate-*` flags were supplied.
+- `identity source: repository trusted identities allowlist` - the
+  certificate SAN and issuer matched a configured allowlist entry.
+
+`git verify-commit` (which cannot pass identity options) prints
+`no trusted identity policy applied` and keeps its existing warning; it only
+validates the cryptographic signature and Rekor inclusion.
+
 ## Offline Verification
 
 ### How we sign

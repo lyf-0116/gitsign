@@ -23,7 +23,7 @@ import (
 	"fmt"
 
 	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/sigstore/gitsign/pkg/rekor"
+	rekorpkg "github.com/sigstore/gitsign/pkg/rekor"
 	protobundle "github.com/sigstore/protobuf-specs/gen/pb-go/bundle/v1"
 	"github.com/sigstore/rekor/pkg/generated/models"
 )
@@ -69,7 +69,7 @@ func NewClaim(c ClaimCondition, ok bool) Claim {
 // Verify takes a context, rekor verifier client, Git object data (everything but the signature), and a Git signature.
 // A VerificationSummary is returned with the signing certificate & Rekor transparency log index of the Git object, if found,
 // and whether each is valid for the given Git data.
-func Verify(ctx context.Context, git Verifier, rekor rekor.Verifier, data, sig []byte, detached bool) (*VerificationSummary, error) {
+func Verify(ctx context.Context, git Verifier, rekorClient rekorpkg.Verifier, data, sig []byte, detached bool) (*VerificationSummary, error) {
 	claims := []Claim{}
 
 	cert, err := git.Verify(ctx, data, sig, detached)
@@ -78,12 +78,21 @@ func Verify(ctx context.Context, git Verifier, rekor rekor.Verifier, data, sig [
 	}
 	claims = append(claims, NewClaim(ClaimValidatedSignature, true))
 
-	if tlog, err := rekor.VerifyInclusion(ctx, sig, cert); err == nil {
+	tlog, inclusionErr := rekorClient.VerifyInclusion(ctx, sig, cert)
+	switch {
+	case inclusionErr == nil:
+		// The signature embeds a Rekor entry whose inclusion proof / SET
+		// verified. This is the offline (current) form.
 		return &VerificationSummary{
 			Cert:     cert,
 			LogEntry: tlog,
 			Claims:   claims,
 		}, nil
+	case !errors.Is(inclusionErr, rekorpkg.ErrNoEmbeddedRekorEntry):
+		// An embedded entry exists but failed to verify. Fail closed rather
+		// than retrying the online search: a present-but-invalid entry must
+		// never be silently retried as if the signature had no entry at all.
+		return nil, fmt.Errorf("failed to validate embedded rekor entry: %w", inclusionErr)
 	}
 
 	// Legacy rekor lookup: reconstruct the object hash that the legacy rekor
@@ -95,7 +104,7 @@ func Verify(ctx context.Context, git Verifier, rekor rekor.Verifier, data, sig [
 	if err != nil {
 		return nil, err
 	}
-	tlog, err := rekor.Verify(ctx, commit, cert)
+	tlog, err = rekorClient.Verify(ctx, commit, cert)
 	if err != nil {
 		return nil, fmt.Errorf("failed to validate rekor entry: %w", err)
 	}

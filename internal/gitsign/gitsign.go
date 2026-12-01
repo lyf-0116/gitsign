@@ -112,10 +112,12 @@ func NewVerifierWithCosignOpts(ctx context.Context, cfg *config.Config, opts *co
 	}
 
 	// Optionally include cert.Verifier.
-	// This needs to be optional because when verifying with
-	// `git verify-commit` we don't have access to issuer / identity details.
-	// In these cases, clients should look for the certificate validated claim
-	// and warn if missing.
+	// The identity policy is mandatory: a Fulcio certificate only proves that
+	// some OIDC principal authenticated, not that the principal is one this
+	// repository trusts. Callers that genuinely cannot supply an identity
+	// (the `git verify-commit` shim, which receives no flags) pass nil opts
+	// and get signature + Rekor validation only, with the certificate-claims
+	// claim reported as false rather than silently accepted.
 	var certverifier cert.Verifier
 	if opts != nil {
 		ctpub, err := cosign.GetCTLogPubs(ctx)
@@ -124,7 +126,7 @@ func NewVerifierWithCosignOpts(ctx context.Context, cfg *config.Config, opts *co
 		}
 		identities, err := opts.Identities()
 		if err != nil {
-			return nil, fmt.Errorf("error parsing identities: %w", err)
+			return nil, fmt.Errorf("a certificate identity and OIDC issuer are required to verify a commit: %w", err)
 		}
 		sct, err := loadDetachedSCT(opts.SCT)
 		if err != nil {
@@ -221,8 +223,6 @@ func (v *Verifier) verifyLegacy(ctx context.Context, data []byte, sig []byte, de
 			return summary, err
 		}
 		summary.Claims = append(summary.Claims, git.NewClaim(git.ClaimValidatedCerificate, true))
-	} else {
-		summary.Claims = append(summary.Claims, git.NewClaim(git.ClaimValidatedCerificate, false))
 	}
 
 	return summary, nil
